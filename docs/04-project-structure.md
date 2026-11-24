@@ -440,8 +440,6 @@ target SoC, and project requirements.
 
 ### Referencias
 
-Agregar al final del apartado `## References`:
-
 - [ESP-IDF Project Configuration](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-guides/kconfig/index.html)
 - [ESP-IDF Project Configuration Guide](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-guides/kconfig/project-configuration-guide.html)
 
