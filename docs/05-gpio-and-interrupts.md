@@ -190,3 +190,601 @@ initialization, before the pins are used.
 - [ESP32 Datasheet](https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf)
 
 ---
+
+## 2. Digital Inputs and Outputs
+
+Digital GPIO operations allow an application to read logic
+levels from external devices and control output signals.
+
+ESP-IDF provides functions for reading and writing individual
+GPIO pins after they have been configured.
+
+### 2.1. Digital Outputs
+
+A GPIO configured as an output can drive a digital signal
+LOW (0) or HIGH (1).
+
+The output level is controlled using:
+
+```c
+esp_err_t gpio_set_level(gpio_num_t gpio_num, uint32_t level);
+```
+
+Example:
+
+```c
+#define LED_GPIO GPIO_NUM_18
+
+ESP_ERROR_CHECK(gpio_set_level(LED_GPIO, 1)); // HIGH
+ESP_ERROR_CHECK(gpio_set_level(LED_GPIO, 0)); // LOW
+```
+
+The GPIO must be configured as an output before changing
+its level.
+
+The electrical voltage corresponding to HIGH depends on
+the GPIO supply voltage, normally 3.3 V on the ESP32.
+
+GPIO outputs have current limitations and should not
+directly drive high-current loads.
+
+External transistors or driver circuits are required
+when controlling loads that exceed the GPIO electrical
+specifications.
+
+### 2.2. Digital Inputs
+
+A GPIO configured as an input reads the voltage level
+present at the pin.
+
+The input level is obtained using:
+
+```c
+int gpio_get_level(gpio_num_t gpio_num);
+```
+
+Example:
+
+```c
+#define BUTTON_GPIO GPIO_NUM_19
+
+int level = gpio_get_level(BUTTON_GPIO);
+
+if (level == 0) {
+    // Input is LOW
+} else {
+    // Input is HIGH
+}
+```
+
+The function returns:
+
+- `0`: LOW logic level.
+- `1`: HIGH logic level.
+
+If input mode is not enabled, `gpio_get_level()` always
+returns 0.
+
+The electrical thresholds for LOW and HIGH are defined
+by the ESP32 hardware specifications.
+
+GPIO inputs are not generally tolerant of 5 V signals.
+External level shifting or appropriate interface circuits
+may be required when connecting devices operating at
+different voltage levels.
+
+### 2.3. Floating Inputs and Pull Resistors
+
+A digital input without a defined electrical level is
+called a floating input.
+
+Floating inputs may produce unpredictable readings
+because of electrical noise and leakage currents.
+
+Pull resistors establish a known default logic level.
+
+| Configuration | Default level | Typical use |
+|---|---|---|
+| Pull-up | HIGH | Button connected to GND |
+| Pull-down | LOW | Button connected to 3.3 V |
+| No pull resistor | Undefined if undriven | Externally driven digital signal |
+
+ESP32 provides configurable internal pull-up and
+pull-down resistors on supported GPIO pins.
+
+These resistors can be configured using `gpio_config()`:
+
+```c
+gpio_config_t config = {
+    .pin_bit_mask = (1ULL << GPIO_NUM_19),
+    .mode = GPIO_MODE_INPUT,
+    .pull_up_en = GPIO_PULLUP_ENABLE,
+    .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    .intr_type = GPIO_INTR_DISABLE
+};
+
+ESP_ERROR_CHECK(gpio_config(&config));
+```
+
+In this example, GPIO19 is normally HIGH.
+
+Connecting the pin to GND through a button causes
+the input to read LOW when the button is pressed.
+
+This is known as an active-low input.
+
+**Important:** GPIO34–39 do not support internal
+pull-up or pull-down resistors.
+
+External resistors are required when these pins
+need a defined default logic level.
+
+### 2.4. Push-Pull and Open-Drain Outputs
+
+GPIO outputs can operate using different electrical
+driving configurations.
+
+**Push-pull output**
+
+A push-pull output actively drives the pin HIGH or LOW.
+
+```text
+Output HIGH → Driven toward 3.3 V
+Output LOW  → Driven toward GND
+```
+
+This mode is suitable for controlling digital inputs,
+logic signals, and low-current loads.
+
+**Open-drain output**
+
+An open-drain output can drive the pin LOW or release it
+into a high-impedance state.
+
+```text
+Output LOW  → Driven toward GND
+Output HIGH → Released (high impedance)
+```
+
+A pull-up resistor establishes the HIGH level when
+the output is released.
+
+Open-drain outputs are commonly used for:
+
+- Shared signal lines.
+- Wired-AND logic.
+- Communication buses such as I2C.
+
+An open-drain output must not be interpreted as an
+output that actively generates a HIGH voltage.
+
+The output voltage depends on the external circuit
+and the pull-up supply.
+
+### 2.5. GPIO Configuration vs. Runtime Operations
+
+GPIO configuration and runtime operations serve
+different purposes.
+
+**Configuration functions**
+
+```c
+gpio_config();
+gpio_set_direction();
+gpio_set_pull_mode();
+```
+
+These functions establish the operating mode and
+electrical configuration of a GPIO.
+
+They are normally called during initialization or
+when the pin function must change.
+
+**Runtime functions**
+
+```c
+gpio_set_level();
+gpio_get_level();
+```
+
+These functions control or read GPIO signals
+without redefining the pin configuration.
+
+For example, blinking an LED requires configuring
+its GPIO once and then changing its output level
+periodically.
+
+Repeatedly calling `gpio_config()` for every output
+transition is unnecessary.
+
+### 2.6. Input Polling and Debouncing
+
+Polling consists of periodically reading a GPIO input
+to detect changes in its logic level.
+
+Example:
+
+```c
+int current_level = gpio_get_level(BUTTON_GPIO);
+
+if (current_level != previous_level) {
+    // Input state changed
+}
+
+previous_level = current_level;
+```
+
+Mechanical switches may generate multiple rapid
+transitions when their contacts open or close.
+
+This behavior is known as contact bouncing.
+
+Without debouncing, a single button press may be
+detected as several transitions.
+
+Common debouncing strategies include:
+
+- Waiting for the input to remain stable for a
+  specified interval.
+- Sampling periodically and accepting a state
+  change after several consistent readings.
+- Using external RC filters or dedicated hardware.
+
+Polling is suitable for signals that do not require
+immediate processing.
+
+Interrupts provide an alternative when the application
+must react to GPIO transitions without continuously
+checking the input.
+
+## References
+
+- [ESP-IDF GPIO API Reference](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/peripherals/gpio.html)
+- [ESP32 Datasheet](https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf)
+
+---
+## 3. GPIO Interrupts and ISR Handling
+
+GPIO interrupts allow the ESP32 to detect changes in digital
+signals without continuously polling the input.
+
+When a configured interrupt condition occurs, the processor
+executes an Interrupt Service Routine (ISR).
+
+Interrupts are useful for detecting external events such as
+button presses, sensor signals, and digital state changes.
+
+### 3.1. Interrupt Trigger Types
+
+ESP-IDF supports the following GPIO interrupt types:
+
+| Type | Description |
+|---|---|
+| `GPIO_INTR_DISABLE` | Interrupt disabled |
+| `GPIO_INTR_POSEDGE` | Trigger on LOW-to-HIGH transition |
+| `GPIO_INTR_NEGEDGE` | Trigger on HIGH-to-LOW transition |
+| `GPIO_INTR_ANYEDGE` | Trigger on either transition |
+| `GPIO_INTR_LOW_LEVEL` | Trigger while the input is LOW |
+| `GPIO_INTR_HIGH_LEVEL` | Trigger while the input is HIGH |
+
+**Edge-triggered interrupts**
+
+An edge interrupt detects a transition between logic levels.
+
+For example, a button configured with a pull-up resistor
+produces a falling edge when pressed.
+
+```text
+Released: HIGH
+             |
+             v
+Pressed:  LOW    → Falling edge
+```
+
+**Level-triggered interrupts**
+
+A level interrupt remains associated with an active logic
+level rather than a transition.
+
+If the triggering level remains active, the interrupt may
+be generated repeatedly after the previous interrupt is
+handled.
+
+The selected interrupt type must match the behavior of
+the connected hardware.
+
+### 3.2. GPIO Interrupt Configuration
+
+The interrupt trigger type is configured through the
+`intr_type` field of `gpio_config_t`.
+
+Example:
+
+```c
+#define BUTTON_GPIO GPIO_NUM_19
+
+gpio_config_t config = {
+    .pin_bit_mask = (1ULL << BUTTON_GPIO),
+    .mode = GPIO_MODE_INPUT,
+    .pull_up_en = GPIO_PULLUP_ENABLE,
+    .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    .intr_type = GPIO_INTR_NEGEDGE
+};
+
+ESP_ERROR_CHECK(gpio_config(&config));
+```
+
+This configuration detects falling edges on GPIO19.
+
+The interrupt type can also be modified independently:
+
+```c
+ESP_ERROR_CHECK(
+    gpio_set_intr_type(BUTTON_GPIO, GPIO_INTR_ANYEDGE)
+);
+```
+
+Individual GPIO interrupts can be enabled or disabled:
+
+```c
+gpio_intr_enable(BUTTON_GPIO);
+gpio_intr_disable(BUTTON_GPIO);
+```
+
+Configuring the interrupt trigger does not automatically
+register an application interrupt handler.
+
+### 3.3. GPIO ISR Service
+
+ESP-IDF provides a GPIO ISR service that supports
+independent interrupt handlers for individual pins.
+
+The service is installed using:
+
+```c
+esp_err_t gpio_install_isr_service(int intr_alloc_flags);
+```
+
+Example:
+
+```c
+ESP_ERROR_CHECK(gpio_install_isr_service(0));
+```
+
+The argument specifies interrupt allocation flags.
+
+Passing `0` uses the default allocation behavior.
+
+After installing the service, register a handler
+for a specific GPIO:
+
+```c
+ESP_ERROR_CHECK(
+    gpio_isr_handler_add(BUTTON_GPIO, button_isr, NULL)
+);
+```
+
+The third argument provides a pointer that is passed
+to the interrupt handler when it executes.
+
+The GPIO ISR service uses a shared interrupt handler
+internally and dispatches events to the registered
+per-pin handlers.
+
+The alternative `gpio_isr_register()` API installs a
+single application handler for GPIO interrupts.
+
+These two registration mechanisms must not be used
+simultaneously.
+
+### 3.4. Interrupt Service Routines
+
+An ISR executes in interrupt context rather than
+normal FreeRTOS task context.
+
+Interrupt handlers should perform the minimum work
+necessary to acknowledge or communicate an event.
+
+Operations that should generally be avoided inside
+an ISR include:
+
+- Blocking or waiting for resources.
+- Long computations.
+- Dynamic memory allocation.
+- Functions that are not safe for interrupt context.
+- Extensive logging or other time-consuming operations.
+
+A common design is to notify a FreeRTOS task and
+perform the main processing outside the ISR.
+
+FreeRTOS provides dedicated APIs for interrupt context,
+typically identified by the `FromISR` suffix.
+
+Examples include:
+
+```c
+xQueueSendFromISR();
+xTaskNotifyFromISR();
+vTaskNotifyGiveFromISR();
+```
+
+Normal blocking FreeRTOS APIs must not be used
+from interrupt context.
+
+### 3.5. Communicating with a FreeRTOS Task
+
+An ISR can notify a task when an external event occurs.
+
+The task remains responsible for processing the event.
+
+Example:
+
+```c
+#include "driver/gpio.h"
+#include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define BUTTON_GPIO GPIO_NUM_19
+
+static TaskHandle_t button_task_handle = NULL;
+
+static void button_isr(void *arg)
+{
+    BaseType_t higher_priority_task_woken = pdFALSE;
+
+    vTaskNotifyGiveFromISR(
+        button_task_handle,
+        &higher_priority_task_woken
+    );
+
+    if (higher_priority_task_woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+static void button_task(void *arg)
+{
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        // Process button event outside the ISR.
+    }
+}
+
+void app_main(void)
+{
+    xTaskCreate(
+        button_task,
+        "button_task",
+        2048,
+        NULL,
+        5,
+        &button_task_handle
+    );
+
+    gpio_config_t config = {
+        .pin_bit_mask = (1ULL << BUTTON_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_NEGEDGE
+    };
+
+    ESP_ERROR_CHECK(gpio_config(&config));
+
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+
+    ESP_ERROR_CHECK(
+        gpio_isr_handler_add(BUTTON_GPIO, button_isr, NULL)
+    );
+}
+```
+
+Execution flow:
+
+1. GPIO19 detects a falling edge.
+2. The registered ISR executes.
+3. The ISR sends a task notification.
+4. The waiting task becomes ready to execute.
+5. The task processes the event outside interrupt context.
+
+The example illustrates the notification mechanism.
+
+Production implementations should verify task creation
+and handle initialization failures before enabling
+the interrupt.
+
+A task notification can represent multiple events,
+depending on the notification API and its parameters.
+
+### 3.6. ISR Memory and IRAM
+
+ESP32 executes application code primarily from external
+flash through an instruction cache.
+
+During certain flash operations, the cache may become
+temporarily unavailable.
+
+Interrupt handlers allocated with `ESP_INTR_FLAG_IRAM`
+must be safe to execute while the flash cache is disabled.
+
+This requires:
+
+- Executable ISR code to reside in internal RAM.
+- Called functions to be safe for IRAM execution.
+- Accessed data to reside in accessible memory.
+
+The `IRAM_ATTR` attribute can place a function in
+instruction RAM.
+
+Example:
+
+```c
+static void IRAM_ATTR button_isr(void *arg)
+{
+    // IRAM-safe interrupt processing.
+}
+```
+
+However, adding `IRAM_ATTR` alone does not guarantee
+that the entire handler is IRAM-safe.
+
+Every function and data reference used by the handler
+must satisfy the corresponding memory requirements.
+
+For the GPIO ISR service, per-pin handlers do not
+normally require `IRAM_ATTR` unless the service is
+installed with `ESP_INTR_FLAG_IRAM`.
+
+### 3.7. Interrupts and Debouncing
+
+GPIO interrupts detect electrical transitions, not
+necessarily complete logical events.
+
+Mechanical buttons can produce several transitions
+during a single press because of contact bouncing.
+
+Consequently, a falling-edge interrupt may execute
+multiple times for one physical button press.
+
+Interrupts do not eliminate the need for debouncing.
+
+A common approach is:
+
+1. Detect the initial transition using an interrupt.
+2. Notify a task.
+3. Apply software debouncing in task context.
+4. Accept the new state only after it is stable.
+
+This keeps the ISR short while preventing contact
+bouncing from generating multiple application events.
+
+### 3.8. GPIO Interrupt Management
+
+ESP-IDF provides functions for managing GPIO interrupts:
+
+| Function | Purpose |
+|---|---|
+| `gpio_set_intr_type()` | Changes the interrupt trigger type |
+| `gpio_intr_enable()` | Enables an individual GPIO interrupt |
+| `gpio_intr_disable()` | Disables an individual GPIO interrupt |
+| `gpio_install_isr_service()` | Installs the GPIO ISR service |
+| `gpio_isr_handler_add()` | Registers a per-pin ISR handler |
+| `gpio_isr_handler_remove()` | Removes a per-pin ISR handler |
+| `gpio_uninstall_isr_service()` | Removes the GPIO ISR service |
+
+Interrupt handlers should be registered during
+application initialization.
+
+Applications that dynamically reconfigure peripherals
+must also manage interrupt handler registration
+and removal appropriately.
+
+## References
+
+- [ESP-IDF GPIO API Reference](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/peripherals/gpio.html)
+- [ESP-IDF Interrupt Allocation](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/system/intr_alloc.html)
+- [ESP-IDF FreeRTOS](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/system/freertos_idf.html)
+
+---
