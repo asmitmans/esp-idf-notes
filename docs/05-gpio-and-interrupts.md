@@ -788,3 +788,340 @@ and removal appropriately.
 - [ESP-IDF FreeRTOS](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/system/freertos_idf.html)
 
 ---
+## 4. Understanding ISR Handling and FreeRTOS Integration
+
+GPIO interrupts involve both hardware and software mechanisms.
+
+An interrupt is a hardware request for CPU attention, while
+an Interrupt Service Routine (ISR) is the function executed
+to handle that request.
+
+A typical interrupt-driven application follows this sequence:
+
+```text
+GPIO event
+    |
+    v
+GPIO interrupt request
+    |
+    v
+CPU executes registered ISR
+    |
+    v
+ISR notifies FreeRTOS task
+    |
+    v
+Scheduler selects task
+    |
+    v
+Task processes event
+```
+
+An ISR executes in interrupt context, independently of normal
+FreeRTOS task scheduling.
+
+### 4.1. Interrupt Handler Registration
+
+Configuring a GPIO interrupt defines which electrical event
+generates an interrupt:
+
+```c
+.intr_type = GPIO_INTR_NEGEDGE
+```
+
+However, the application must also register a handler to
+process the interrupt.
+
+ESP-IDF provides two registration mechanisms.
+
+**Global GPIO ISR**
+
+```c
+gpio_isr_register(handler, arg, flags, handle);
+```
+
+Registers one application handler for all GPIO interrupts.
+
+The application must identify the interrupt source and
+manage the corresponding interrupt status.
+
+**GPIO ISR Service**
+
+```c
+gpio_install_isr_service(0);
+gpio_isr_handler_add(GPIO_NUM_19, button_isr, NULL);
+```
+
+Installs a driver-managed dispatcher and registers a
+handler associated with GPIO19.
+
+The driver identifies the interrupting GPIO and invokes
+its corresponding handler.
+
+| Mechanism | Typical use |
+|---|---|
+| `gpio_isr_register()` | Direct control over GPIO interrupt handling |
+| `gpio_install_isr_service()` | Driver-managed interrupt dispatching |
+| `gpio_isr_handler_add()` | Individual handler for a specific GPIO |
+
+The two registration mechanisms are mutually exclusive.
+
+For most applications, the GPIO ISR service is simpler
+because it avoids direct manipulation of GPIO interrupt
+status registers.
+
+### 4.2. ISR Context and FreeRTOS Tasks
+
+An ISR temporarily interrupts normal CPU execution to
+handle a hardware event.
+
+Unlike a FreeRTOS task, an ISR cannot block while waiting
+for resources or events.
+
+Interrupt handlers should therefore:
+
+- Execute quickly.
+- Avoid blocking operations and long computations.
+- Use only APIs that support interrupt context.
+- Delegate application processing to a FreeRTOS task.
+
+A common pattern is:
+
+```text
+ISR:  Notify task -> Return
+Task: Wait -> Process event -> Wait again
+```
+
+### 4.3. FreeRTOS FromISR APIs
+
+FreeRTOS provides specialized APIs for operations performed
+from interrupt context.
+
+These functions commonly have the `FromISR` suffix.
+
+| API | Purpose |
+|---|---|
+| `vTaskNotifyGiveFromISR()` | Increment a task notification count |
+| `xTaskNotifyFromISR()` | Send a notification with a specified action |
+| `xQueueSendFromISR()` | Send data to a queue without blocking |
+| `xSemaphoreGiveFromISR()` | Release a semaphore from an ISR |
+
+Unlike normal task APIs, these functions use interrupt-safe
+synchronization mechanisms and do not block.
+
+**Task notifications**
+
+A task notification communicates directly with a specific
+FreeRTOS task.
+
+```c
+vTaskNotifyGiveFromISR(
+    task_handle,
+    &higher_priority_task_woken
+);
+```
+
+This increments the task's notification count.
+
+The receiving task can wait using:
+
+```c
+ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+```
+
+With `pdTRUE`, the notification count is cleared when
+consumed. With `pdFALSE`, it is decremented by one.
+
+Task notifications are useful for signaling events without
+allocating a separate queue or semaphore.
+
+**Queues**
+
+When an ISR must transfer event data, a queue may be
+more appropriate:
+
+```c
+uint32_t event = 19;
+
+xQueueSendFromISR(
+    event_queue,
+    &event,
+    &higher_priority_task_woken
+);
+```
+
+The queue receives a copy of the value.
+
+The operation does not block. If the queue is full,
+it fails, so the return value should be checked when
+event loss matters.
+
+### 4.4. Higher-Priority Tasks and Context Switching
+
+Many `FromISR` functions accept a pointer to a variable
+that indicates whether a higher-priority task was unblocked.
+
+```c
+BaseType_t higher_priority_task_woken = pdFALSE;
+```
+
+Consider the following situation:
+
+```text
+Task A: Priority 2 (Running)
+Task B: Priority 5 (Blocked)
+
+GPIO interrupt occurs
+    |
+    v
+ISR notifies Task B
+    |
+    v
+Task B becomes Ready
+    |
+    v
+higher_priority_task_woken = pdTRUE
+```
+
+When the ISR unblocks a task that should preempt the
+currently running task, it can request a context switch:
+
+```c
+if (higher_priority_task_woken == pdTRUE) {
+    portYIELD_FROM_ISR();
+}
+```
+
+`portYIELD_FROM_ISR()` does not directly call the task.
+
+It requests scheduler action so the appropriate task can
+execute when interrupt handling permits.
+
+Without an explicit yield request, the task may execute
+at a later scheduling point.
+
+ESP-IDF FreeRTOS supports multiple CPU cores, so the
+exact scheduling sequence may depend on task affinity
+and which core handles the interrupt.
+
+### 4.5. Complete GPIO Interrupt Example
+
+This example notifies a FreeRTOS task when GPIO19 detects
+a falling edge.
+
+```c
+#include "driver/gpio.h"
+#include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define BUTTON_GPIO GPIO_NUM_19
+
+static TaskHandle_t button_task_handle = NULL;
+
+static void button_isr(void *arg)
+{
+    BaseType_t higher_priority_task_woken = pdFALSE;
+
+    vTaskNotifyGiveFromISR(
+        button_task_handle,
+        &higher_priority_task_woken
+    );
+
+    if (higher_priority_task_woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+static void button_task(void *arg)
+{
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        // Process the button event.
+    }
+}
+
+void app_main(void)
+{
+    BaseType_t result = xTaskCreate(
+        button_task,
+        "button_task",
+        2048,
+        NULL,
+        5,
+        &button_task_handle
+    );
+
+    configASSERT(result == pdPASS);
+
+    gpio_config_t config = {
+        .pin_bit_mask = (1ULL << BUTTON_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_NEGEDGE
+    };
+
+    ESP_ERROR_CHECK(gpio_config(&config));
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+
+    ESP_ERROR_CHECK(
+        gpio_isr_handler_add(BUTTON_GPIO, button_isr, NULL)
+    );
+}
+```
+
+The initialization sequence is:
+
+1. Create the FreeRTOS task and obtain its handle.
+2. Configure GPIO19 for falling-edge interrupts.
+3. Install the GPIO ISR service.
+4. Register the GPIO19 interrupt handler.
+
+During execution:
+
+1. The task blocks in `ulTaskNotifyTake()`.
+2. A falling edge triggers the GPIO interrupt.
+3. The ISR increments the task notification count.
+4. FreeRTOS unblocks the task.
+5. The scheduler executes the task when appropriate.
+6. The task processes the event and waits again.
+
+The ISR performs only the notification operation.
+Application processing remains in task context.
+
+This example demonstrates notification handling, not
+mechanical button debouncing.
+
+### 4.6. Design Considerations
+
+The communication mechanism depends on application needs:
+
+| Requirement | Recommended mechanism |
+|---|---|
+| Signal an event to one task | Task notification |
+| Count events for one task | Counting task notification |
+| Transfer event data | Queue |
+| Synchronize through a shared resource | Semaphore |
+
+Important limitations:
+
+- ISR code must not block.
+- The destination task must exist before receiving notifications.
+- Notifications do not provide a FIFO of event records.
+- Queues can become full and lose events if failures are ignored.
+- Mechanical inputs may require debouncing.
+- Interrupts allocated with `ESP_INTR_FLAG_IRAM` require
+  IRAM-safe code and accessible data.
+
+The general approach is to keep the ISR short and delegate
+longer processing to a FreeRTOS task.
+
+## References
+
+- [ESP-IDF GPIO API Reference](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/peripherals/gpio.html)
+- [ESP-IDF Interrupt Allocation](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/system/intr_alloc.html)
+- [ESP-IDF FreeRTOS](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/system/freertos_idf.html)
+
+---
